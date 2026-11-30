@@ -1,0 +1,8 @@
+# private: never publish
+.env*
+us-data.json
+us-data.json.tmp
+resume-*.md
+.claude/
+__pycache__/
+.DS_Store
