@@ -31,7 +31,9 @@
 <div class="toast" id="toast" role="status"></div><div class="modal-back" id="modal"><div class="modal"><div class="modal-head"><h3 id="modal-title"></h3><button class="xbtn" id="close-modal" aria-label="Close">×</button></div><div id="modal-body"></div></div></div>
 <script>
 (()=>{'use strict';
-const KEY='us-softly-v1',ME_KEY='us-softly-me',COLLS=['notes','reminders','memories','checkins','answers','plans'];
+const COLLS=['notes','reminders','memories','checkins','answers','plans'];
+let roomId=new URLSearchParams(location.search).get('room')||localStorage.getItem('us-softly-current-room')||'',roomToken=roomId?localStorage.getItem(`us-softly-token:${roomId}`)||'':'';
+const KEY=()=>`us-softly-v1:${roomId}`,ME_KEY=()=>`us-softly-me:${roomId}`,TOKEN_KEY=()=>`us-softly-token:${roomId}`;
 const $=id=>document.getElementById(id);
 // crypto.randomUUID only exists on https/localhost, so phones on Wi-Fi need a fallback.
 const uid=()=>crypto.randomUUID?crypto.randomUUID():Date.now().toString(36)+Math.random().toString(36).slice(2);
@@ -39,9 +41,9 @@ const blank=()=>({notes:[],reminders:[],memories:[],checkins:[],answers:[],plans
 function normalize(d){const out=blank();if(d&&typeof d==='object'){COLLS.forEach(c=>{if(Array.isArray(d[c]))out[c]=d[c].map(x=>({...x,id:x.id||uid(),u:x.u||x.at||0}))});if(d.settings&&d.settings.a&&d.settings.b)out.settings={...out.settings,...d.settings}}return out}
 // Keep the newest version of every item; deletes are kept as tombstones so they sync too.
 function merge(x,y){const out=blank();COLLS.forEach(c=>{const m=new Map();[...x[c],...y[c]].forEach(it=>{const p=m.get(it.id);if(!p||(it.u||0)>(p.u||0))m.set(it.id,it)});out[c]=[...m.values()].sort((p,q)=>(p.at||0)-(q.at||0))});out.settings=(y.settings.u||0)>(x.settings.u||0)?y.settings:x.settings;return out}
-let data;try{data=normalize(JSON.parse(localStorage.getItem(KEY)||'{}'))}catch{data=blank()}
-localStorage.setItem(KEY,JSON.stringify(data));
-let me=localStorage.getItem(ME_KEY)||'',selectedMood='',online=false;
+let data;try{data=roomId?normalize(JSON.parse(localStorage.getItem(KEY())||'{}')):normalize(JSON.parse(localStorage.getItem('us-softly-v1')||'{}'))}catch{data=blank()}
+if(roomId)localStorage.setItem(KEY(),JSON.stringify(data));
+let me=roomId?localStorage.getItem(ME_KEY())||'':'',selectedMood='',online=false,syncNeedsSetup=false;
 const other=k=>k==='a'?'b':'a';
 const nm=k=>(data.settings[k]&&data.settings[k].name)||(k==='a'?'Dog':'Cat');
 const live=c=>data[c].filter(x=>!x.del);
@@ -49,16 +51,21 @@ const now=()=>Date.now();
 const esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const ago=ts=>{let d=Math.floor((now()-ts)/86400000);return d<1?'today':d===1?'yesterday':`${d} days ago`};
 const toast=t=>{let e=$('toast');e.textContent=t;e.classList.add('show');setTimeout(()=>e.classList.remove('show'),2100)};
-function save(){localStorage.setItem(KEY,JSON.stringify(data));renderAll();sync()}
+function save(){if(!roomId){toast('Create or join your space first ♡');return}localStorage.setItem(KEY(),JSON.stringify(data));renderAll();sync()}
 function add(c,item){data[c].push({id:uid(),at:now(),u:now(),...item});save()}
 function remove(c,id){let i=data[c].findIndex(x=>x.id===id);if(i>=0)data[c][i]={id,at:data[c][i].at,del:true,u:now()};save()}
 
-// ---- sync with server.py (only when the page is served over http) ----
+// ---- private couple spaces ----
 const canSync=location.protocol.startsWith('http');
-const PASS_KEY='us-softly-pass';
-function askPass(){if($('modal').classList.contains('open'))return;openModal('Our little secret 🔒',`<p>Type the passcode you two share. You only need to do this once on this phone.</p><div class="field"><input id="p-code" type="password" autocomplete="current-password" placeholder="Passcode"></div><div class="modal-foot"><button class="btn" id="p-save">Unlock ♡</button></div>`);const go=async()=>{localStorage.setItem(PASS_KEY,$('p-code').value);closeModal();await sync();if(online&&!me)openSettings()};$('p-save').onclick=go;$('p-code').onkeydown=e=>{if(e.key==='Enter')go()}}
-async function sync(){if(!canSync){renderSync();return}try{const r=await fetch('api/state',{method:'POST',headers:{'Content-Type':'application/json','X-Passcode':localStorage.getItem(PASS_KEY)||''},body:JSON.stringify(data)});if(r.status===401){online=false;renderSync();askPass();return}if(!r.ok)throw 0;const merged=merge(data,normalize(await r.json()));const changed=JSON.stringify(merged)!==JSON.stringify(data);data=merged;localStorage.setItem(KEY,JSON.stringify(data));online=true;if(changed)renderAll()}catch{online=false}renderSync()}
-function renderSync(){let e=$('sync-status');e.textContent=online?'● shared':'○ this device only';e.classList.toggle('on',online)}
+async function postJSON(path,body,headers={}){return fetch(path,{method:'POST',headers:{'Content-Type':'application/json',...headers},body:JSON.stringify(body)})}
+function activateRoom(id,token,initial){roomId=id;roomToken=token;localStorage.setItem('us-softly-current-room',id);localStorage.setItem(TOKEN_KEY(),token);history.replaceState({},'',`${location.pathname}?room=${encodeURIComponent(id)}`);data=normalize(initial||{});localStorage.setItem(KEY(),JSON.stringify(data));me=localStorage.getItem(ME_KEY())||'';renderAll();closeModal();sync();if(!me)openSettings()}
+function inviteUrl(id=roomId){let u=new URL(location.href);u.search='';u.hash='';u.searchParams.set('room',id);return u.href}
+function showCreateSpace(seedState=data){openModal('Make a little space for two ♡',`<p>Share the app’s main link with everyone. Each couple creates a separate private space. Choose a passphrase just for you two; your partner will enter it from their invite link.</p><div class="field"><label for="new-pass">Your shared passphrase (12+ characters)</label><input id="new-pass" type="password" autocomplete="new-password" placeholder="A phrase only you two know"></div><div class="field"><label for="new-pass-again">Confirm passphrase</label><input id="new-pass-again" type="password" autocomplete="new-password" placeholder="Enter it again"></div><div class="modal-foot"><button class="btn soft" id="join-existing">I have an invite</button><button class="btn" id="create-space">Create our space</button></div>`);$('create-space').onclick=async()=>{let p=$('new-pass').value;if(p.length<12){toast('Choose a passphrase with at least 12 characters');return}if(p!==$('new-pass-again').value){toast('Those passphrases do not match');return}try{let r=await postJSON('/api/rooms',{action:'create',passcode:p,state:seedState});let out=await r.json();if(!r.ok){toast(out.error||'Could not create the space');return}let state=seedState;activateRoom(out.roomId,out.token,state);openInvite()}catch{toast('Could not connect. Try again when you are online.')}};$('join-existing').onclick=()=>showJoinSpace('')}
+function showJoinSpace(id=roomId){openModal('Join your shared space 🔐',`<p>Enter your couple’s passphrase. If you were sent the general app link, paste the invite link too.</p>${id?'':`<div class="field"><label for="invite-link">Invite link</label><input id="invite-link" type="url" placeholder="Paste your partner’s invite link"></div>`}<div class="field"><label for="join-pass">Your shared passphrase</label><input id="join-pass" type="password" autocomplete="current-password" placeholder="12 characters or more"></div><div class="modal-foot"><button class="btn soft" id="back-create">Create a new space</button><button class="btn" id="join-space">Unlock ♡</button></div>`);$('back-create').onclick=()=>showCreateSpace(blank());$('join-space').onclick=async()=>{let target=id;if(!target){try{target=new URL($('invite-link').value).searchParams.get('room')||''}catch{}}if(!target){toast('Paste a valid invite link');return}let pass=$('join-pass').value;try{let r=await postJSON('/api/rooms',{action:'join',roomId:target,passcode:pass});let out=await r.json();if(!r.ok){toast(out.error||'Could not join this space');return}activateRoom(out.roomId,out.token,blank())}catch{toast('Could not connect. Try again when you are online.')}};$('join-pass').onkeydown=e=>{if(e.key==='Enter')$('join-space').click()}}
+function openInvite(){openModal('Your private space is ready ✨',`<p>Send this invite link to your partner. They’ll need the passphrase you chose; it isn’t in the link.</p><div class="field"><label for="invite-copy">Partner invite link</label><input id="invite-copy" readonly value="${esc(inviteUrl())}"></div><div class="modal-foot"><button class="btn soft" data-close>Later</button><button class="btn" id="copy-invite">Copy invite link</button></div>`);$('copy-invite').onclick=async()=>{try{await navigator.clipboard.writeText(inviteUrl());toast('Invite link copied ♡')}catch{$('invite-copy').select();toast('Select and copy the invite link')}}}
+function logoutRoom(){if(roomId)localStorage.removeItem(TOKEN_KEY());roomToken='';online=false;showJoinSpace(roomId)}
+async function sync(){if(!canSync||!roomId||!roomToken){renderSync();return}try{const r=await postJSON('/api/state',data,{'X-Room-Id':roomId,'X-Room-Token':roomToken});if(r.status===401){online=false;localStorage.removeItem(TOKEN_KEY());roomToken='';renderSync();showJoinSpace(roomId);return}if(r.status===503){online=false;syncNeedsSetup=true;renderSync();return}if(!r.ok)throw 0;const merged=merge(data,normalize(await r.json()));const changed=JSON.stringify(merged)!==JSON.stringify(data);data=merged;localStorage.setItem(KEY(),JSON.stringify(data));online=true;syncNeedsSetup=false;if(changed)renderAll()}catch{online=false}renderSync()}
+function renderSync(){let e=$('sync-status');e.textContent=online?'● shared':syncNeedsSetup?'○ sync setup needed':roomId?'○ offline':'○ create a space';e.classList.toggle('on',online)}
 
 // ---- modal ----
 const openModal=(title,html)=>{$('modal-title').textContent=title;$('modal-body').innerHTML=html;$('modal').classList.add('open');let f=$('modal-body').querySelector('textarea,input');if(f)setTimeout(()=>f.focus(),50)};
@@ -67,16 +74,17 @@ $('close-modal').onclick=closeModal;$('modal').onclick=e=>{if(e.target.id==='mod
 const simple=copy=>`<p>${esc(copy)}</p><div class="modal-foot"><button class="btn soft" data-close>Keep it with me</button></div>`;
 
 // ---- us: names, who this phone is, special date ----
-function openSettings(){const s=data.settings;openModal('About us',`
+function openSettings(){if(!roomId){showCreateSpace();return}if(!roomToken){showJoinSpace(roomId);return}const s=data.settings;openModal('About us',`
 <div class="field"><label>One of you</label><div class="pair"><input id="s-an" value="${esc(s.a.name)}" placeholder="Dog"><input id="s-ae" value="${esc(s.a.emoji)}" maxlength="4" aria-label="Emoji"></div></div>
 <div class="field"><label>The other</label><div class="pair"><input id="s-bn" value="${esc(s.b.name)}" placeholder="Cat"><input id="s-be" value="${esc(s.b.emoji)}" maxlength="4" aria-label="Emoji"></div></div>
 <div class="field"><label>This phone belongs to</label><div class="who"><label><input type="radio" name="s-me" value="a" ${me==='a'?'checked':''}><span id="s-mea">${esc(nm('a'))}</span></label><label><input type="radio" name="s-me" value="b" ${me==='b'?'checked':''}><span id="s-meb">${esc(nm('b'))}</span></label></div></div>
 <div class="field"><label>A day we're counting down to</label><div class="pair" style="grid-template-columns:1fr 150px"><input id="s-dt" value="${esc(s.date.title)}" placeholder="e.g. Our anniversary"><input id="s-dd" type="date" value="${esc(s.date.day)}"></div></div>
 <div class="field"><label>My theme (just this phone)</label><div class="themes">${THEMES.map(t=>`<button data-theme-pick="${t[0]}" class="${theme===t[0]?'on':''}"><i style="background:linear-gradient(90deg,${t[2]} 50%,${t[3]} 50%)"></i>${t[1]}</button>`).join('')}</div></div>
+${roomId?`<div class="field"><label>Invite your partner (they’ll need your passphrase)</label><input readonly value="${esc(inviteUrl())}"><button type="button" class="btn soft small" id="copy-settings-invite">Copy partner link</button></div><div class="field"><label>Share the app with other couples</label><input readonly value="${esc(new URL(location.pathname,location.origin).href)}"><button type="button" class="btn soft small" id="copy-app-link">Copy app link</button></div><button type="button" class="btn soft small" id="new-space">Create another couple’s space</button>`:''}
 <div class="modal-foot"><button class="btn" id="s-save">Save ♡</button></div>`);
-document.querySelectorAll('[data-theme-pick]').forEach(b=>b.onclick=()=>{setTheme(b.dataset.themePick);document.querySelectorAll('[data-theme-pick]').forEach(x=>x.classList.toggle('on',x===b))});
+const copyText=async(text)=>{try{await navigator.clipboard.writeText(text);toast('Copied ♡')}catch{toast('Copy is unavailable here; select the link and copy it')}};if($('copy-settings-invite'))$('copy-settings-invite').onclick=()=>copyText(inviteUrl());if($('copy-app-link'))$('copy-app-link').onclick=()=>copyText(new URL(location.pathname,location.origin).href);if($('new-space'))$('new-space').onclick=()=>showCreateSpace(blank());document.querySelectorAll('[data-theme-pick]').forEach(b=>b.onclick=()=>{setTheme(b.dataset.themePick);document.querySelectorAll('[data-theme-pick]').forEach(x=>x.classList.toggle('on',x===b))});
 ['a','b'].forEach(k=>$('s-'+k+'n').oninput=e=>$('s-me'+k).textContent=e.target.value||nm(k));
-$('s-save').onclick=()=>{let pick=document.querySelector('input[name=s-me]:checked');if(!pick){toast('Pick who this phone belongs to');return}me=pick.value;localStorage.setItem(ME_KEY,me);data.settings={a:{name:$('s-an').value.trim(),emoji:$('s-ae').value.trim()||'🐶'},b:{name:$('s-bn').value.trim(),emoji:$('s-be').value.trim()||'🐱'},date:{title:$('s-dt').value.trim(),day:$('s-dd').value},u:now()};closeModal();save();toast('Saved ♡')}}
+$('s-save').onclick=()=>{let pick=document.querySelector('input[name=s-me]:checked');if(!pick){toast('Pick who this phone belongs to');return}me=pick.value;localStorage.setItem(ME_KEY(),me);data.settings={a:{name:$('s-an').value.trim(),emoji:$('s-ae').value.trim()||'🐶'},b:{name:$('s-bn').value.trim(),emoji:$('s-be').value.trim()||'🐱'},date:{title:$('s-dt').value.trim(),day:$('s-dd').value},u:now()};closeModal();save();toast('Saved ♡')}}
 $('open-settings').onclick=openSettings;
 const THEMES=[['warm','Warm','#f7f3ec','#c0714f'],['rose','Rose','#fff8f4','#d78282'],['blue','Blue','#f3f6f9','#4f7fa8'],['dark','Night','#141a24','#e0a458']];
 let theme=localStorage.getItem('us-softly-theme')||'warm';
@@ -146,8 +154,8 @@ $('fun-grid').onclick=e=>{let b=e.target.closest('[data-fun]');if(b)openModal(id
 $('today-label').textContent=new Intl.DateTimeFormat(undefined,{weekday:'long',month:'long',day:'numeric'}).format(new Date());
 function renderAll(){renderUs();renderQuestion();renderNotes();renderReminders();renderMemories();renderCheckins();renderPlans()}
 renderAll();renderSync();
-window.addEventListener('storage',e=>{if(e.key===KEY&&e.newValue){try{data=normalize(JSON.parse(e.newValue));renderAll()}catch{}}});
-if(canSync){sync();setInterval(sync,4000);document.addEventListener('visibilitychange',()=>{if(!document.hidden)sync()})}
-if(!me)setTimeout(()=>{if(!$('modal').classList.contains('open'))openSettings()},900);
+window.addEventListener('storage',e=>{if(e.key===KEY()&&e.newValue){try{data=normalize(JSON.parse(e.newValue));renderAll()}catch{}}});
+if(canSync){setInterval(sync,6000);document.addEventListener('visibilitychange',()=>{if(!document.hidden)sync()})}
+if(!roomId)setTimeout(showCreateSpace,500);else if(!roomToken)setTimeout(()=>showJoinSpace(roomId),500);else{sync();if(!me)setTimeout(()=>{if(!$('modal').classList.contains('open'))openSettings()},900)}
 })();
 </script></body></html>
